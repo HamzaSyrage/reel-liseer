@@ -35,3 +35,8 @@ COOKIE_DOMAINS = tuple(
 )
 
 COOKIES_MAX_BYTES = int(os.getenv('COOKIES_MAX_BYTES', str(2 * 1024 * 1024)))
+
+JS_RUNTIME = os.getenv('JS_RUNTIME', 'auto').strip().lower() or 'auto'
+
+_js_jitless = os.getenv('JS_JITLESS', '').strip().lower()
+JS_JITLESS = {'1': True, 'true': True, 'yes': True, '0': False, 'false': False, 'no': False}.get(_js_jitless)

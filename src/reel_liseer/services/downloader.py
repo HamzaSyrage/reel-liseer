@@ -2,6 +2,7 @@ import html
 import logging
 import re
 import shutil
+import subprocess
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -36,8 +37,39 @@ ydl_opts['concurrent_fragment_downloads'] = 1
 logger = logging.getLogger(__name__)
 
 
-def js_runtimes() -> dict:
+# Lightest first. yt-dlp's own provider preference ranks deno first, so
+# enabling several runtimes at once would still run deno first -- and on the
+# 512 MB server instance that gets the (V8) deno process OOM-killed
+# (returncode: -9) before any lighter fallback is tried. Enable exactly one.
+_RUNTIME_PREFERENCE = ('quickjs', 'node', 'deno', 'bun')
+# QuickJS builds older than these need minutes for the player JS challenge.
+_QUICKJS_MIN = (2025, 4, 26)
+_QUICKJS_NG_MIN = (0, 12, 0)
+
+
+def _quickjs_recent(path: str) -> bool:
+    try:
+        out = subprocess.run([path, '--help'], capture_output=True, text=True, timeout=5, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.search(r'QuickJS(-ng)? version (\S+)', out or '')
+    if not match:
+        return False
+    try:
+        # Bellard prints dashed dates (2026-06-04), QuickJS-NG dotted (0.14.0).
+        version = tuple(int(part) for part in re.split(r'[.\-]', match.group(2)) if part.isdigit())
+    except ValueError:
+        return False
+    minimum = _QUICKJS_NG_MIN if match.group(1) else _QUICKJS_MIN
+    return version >= minimum
+
+
+def _available_runtimes() -> dict:
     found: dict = {}
+    if (qjs := shutil.which('qjs')) and _quickjs_recent(qjs):
+        found['quickjs'] = {'path': qjs}
+    if shutil.which('node'):
+        found['node'] = {}
     try:
         import deno
 
@@ -45,13 +77,31 @@ def js_runtimes() -> dict:
     except Exception:  # noqa: BLE001 - optional dependency / binary missing
         if shutil.which('deno'):
             found['deno'] = {}
-    for name in ('node', 'bun'):
-        if shutil.which(name):
-            found[name] = {}
+    if shutil.which('bun'):
+        found['bun'] = {}
     return found
 
 
+def js_runtimes() -> dict:
+    available = _available_runtimes()
+    wanted = (config.JS_RUNTIME or 'auto').lower()
+    if wanted != 'auto':
+        return {wanted: available[wanted]} if wanted in available else {}
+    for name in _RUNTIME_PREFERENCE:
+        if name in available:
+            return {name: available[name]}
+    return {}
+
+
 JS_RUNTIMES = js_runtimes()
+
+
+def _want_jitless() -> bool:
+    # V8 without JIT uses far less memory on the big player script, at some
+    # speed. Auto = on when deno (the pip-bundled server runtime) is chosen.
+    if 'deno' not in JS_RUNTIMES:
+        return False
+    return True if config.JS_JITLESS is None else config.JS_JITLESS
 
 
 @contextmanager
@@ -59,6 +109,8 @@ def _opts(**overrides):
     opts = dict(ydl_opts)
     if JS_RUNTIMES:
         opts['js_runtimes'] = JS_RUNTIMES
+    if _want_jitless():
+        opts['extractor_args'] = {'youtube-ejs': {'jitless': ['true']}}
     for key, value in overrides.items():
         if value is None:
             opts.pop(key, None)
@@ -78,7 +130,11 @@ BROWSER_UA = (
 
 REDDIT_POST_RE = re.compile(
     r'^https?://(?:www\.|old\.|new\.|m\.|np\.)?reddit\.com/'
-    r'(?P<path>r/[^/?#]+/comments/[A-Za-z0-9]+)(?:/[^?#]*)?/?(?:[?#].*)?$',
+    r'(?P<path>(?:r/[^/?#]+/)?comments/[A-Za-z0-9]+)(?:/[^?#]*)?/?(?:[?#].*)?$',
+    re.IGNORECASE,
+)
+REDDIT_SHORT_RE = re.compile(
+    r'^https?://(?:www\.)?redd\.it/(?P<id>[A-Za-z0-9]+)/?(?:[?#].*)?$',
     re.IGNORECASE,
 )
 _REDDIT_TITLE_RE = re.compile(r'id="embed-title".*?<h1[^>]*>(.*?)</h1>', re.DOTALL)
@@ -142,17 +198,50 @@ def select_format(info: dict) -> str | None:
     return f"{video['format_id']}+{audios[0]['format_id']}"
 
 
-def _fetch_text(url: str, timeout: float = 15) -> str:
-    request = urllib.request.Request(
-        url,
-        headers={'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9'},
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+def _request(url: str, cookie_header: str | None = None) -> urllib.request.Request:
+    headers = {'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9'}
+    if cookie_header:
+        headers['Cookie'] = cookie_header
+    return urllib.request.Request(url, headers=headers)
+
+
+def _fetch_text(url: str, timeout: float = 15, cookie_header: str | None = None) -> str:
+    with urllib.request.urlopen(_request(url, cookie_header), timeout=timeout) as response:  # noqa: S310
         return response.read().decode('utf-8', 'replace')
 
 
+def _fetch_final_url(url: str, timeout: float = 15, cookie_header: str | None = None) -> str:
+    with urllib.request.urlopen(_request(url, cookie_header), timeout=timeout) as response:  # noqa: S310
+        return response.geturl()
+
+
+def _reddit_cookie_header() -> str | None:
+    with cookies.cookiefile() as path:
+        if not path:
+            return None
+        pairs = []
+        for line in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
+            fields = line.removeprefix('#HttpOnly_').split('\t')
+            if len(fields) != 7:
+                continue
+            domain = fields[0].lstrip('.').lower()
+            if domain == 'reddit.com' or domain.endswith('.reddit.com'):
+                pairs.append(f'{fields[5]}={fields[6]}')
+        return '; '.join(pairs) or None
+
+
 def resolve_reddit(url: str) -> tuple[str | None, str | None]:
-    match = REDDIT_POST_RE.match(url or '')
+    url = url or ''
+    cookie_header = _reddit_cookie_header() if REDDIT_SHORT_RE.match(url) or REDDIT_POST_RE.match(url) else None
+
+    if REDDIT_SHORT_RE.match(url):
+        try:
+            url = _fetch_final_url(url, cookie_header=cookie_header)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            logger.warning("reddit shortlink %s unavailable: %s", url, exc)
+            return None, None
+
+    match = REDDIT_POST_RE.match(url)
     if not match:
         return None, None
 
@@ -164,7 +253,7 @@ def resolve_reddit(url: str) -> tuple[str | None, str | None]:
         f"https://www.reddit.com/{path}/",
     ):
         try:
-            page = _fetch_text(page_url)
+            page = _fetch_text(page_url, cookie_header=cookie_header)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.warning("reddit page %s unavailable: %s", page_url, exc)
             continue

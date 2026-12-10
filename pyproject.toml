@@ -8,13 +8,12 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
-    "deno>=2.0.0",
     "fastapi[standard]>=0.141.1",
     "imageio-ffmpeg>=0.6.0",
     "python-dotenv>=1.2.3",
     "python-telegram-bot>=22.8",
     "uvicorn>=0.53.0",
-    "yt-dlp[curl-cffi,default]>=2026.10.26",
+    "yt-dlp[curl-cffi,default,deno]>=2026.12.6",
 ]
 
 [project.scripts]

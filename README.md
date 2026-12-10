@@ -89,6 +89,9 @@ This bot is tuned to run on a very small instance (0.5 vCPU / 512 MB):
 - Uploads are **streamed from disk**, so a large video never sits in memory.
 - ffmpeg thread counts are **pinned** (`FFMPEG_THREADS`), because ffmpeg otherwise spawns
   a thread per *host* core, which thrashes a throttled container.
+- YouTube's JS challenges run on the **lightest JS runtime available** (quickjs → node → deno, override
+  with `JS_RUNTIME`): deno's V8 process gets OOM-killed (`returncode: -9`) on 512 MB, so when deno is
+  the chosen runtime it runs `--jitless` (`JS_JITLESS=0` disables).
 - Videos that need re-encoding keep their resolution and are encoded with
   `veryfast`/`CRF 26`.
 - Leftover files from a crash are cleared on startup.

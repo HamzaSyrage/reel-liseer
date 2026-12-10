@@ -48,5 +48,9 @@ Render's free filesystem is wiped on every deploy/restart/spin-down. Pick one:
 
 ## 5. Maintenance
 Cookies expire or get invalidated; when downloads start failing again with "login required"/"empty media
-response", export fresh ones and re-upload. YouTube also needs a JS runtime: the `deno` package in
-requirements provides it (the admin page shows which runtime was found).
+response", export fresh ones and re-upload. YouTube also needs a JS runtime: the `deno` package bundled by
+yt-dlp's `[deno]` extra provides it, and on small instances a lighter `qjs` (QuickJS) or `node` on `PATH`
+is preferred automatically when present (`JS_RUNTIME` forces a choice; the admin page shows which runtime
+was selected). Make sure `COOKIE_DOMAINS` includes every site you upload cookies for (e.g. `reddit.com`) —
+cookies for domains not in the list are discarded at upload, which surfaces later as yt-dlp's
+"Account authentication is required" error.
