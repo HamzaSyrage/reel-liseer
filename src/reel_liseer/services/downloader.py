@@ -128,6 +128,46 @@ BROWSER_UA = (
     '(KHTML, like Gecko) Chrome/138.0 Safari/537.36'
 )
 
+_INSTAGRAM_FALLBACK_LSD = '0'
+_INSTAGRAM_URL_RE = re.compile(r'^https?://(?:[^/?#]+\.)?instagram\.com(?:[/?#]|$)', re.IGNORECASE)
+_RATE_LIMIT_RE = re.compile(r'(?<!\d)429(?!\d)|too many requests', re.IGNORECASE)
+
+
+def _is_instagram_url(url: str) -> bool:
+    return bool(_INSTAGRAM_URL_RE.match(url or ''))
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    return bool(_RATE_LIMIT_RE.search(str(exc)))
+
+
+def _enable_instagram_fallback() -> bool:
+    try:
+        from yt_dlp.extractor.instagram import InstagramIE
+    except (ImportError, AttributeError):
+        return False
+    if getattr(InstagramIE, '_lsd_token', None):
+        return False
+    InstagramIE._lsd_token = _INSTAGRAM_FALLBACK_LSD
+    return True
+
+
+def _extract_info(url: str, opts: dict, *, download: bool):
+    def run():
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=download)
+            filename = ydl.prepare_filename(info) if download else None
+            return info, filename
+
+    try:
+        return run()
+    except Exception as exc:
+        if not (_is_instagram_url(url) and _is_rate_limit_error(exc) and _enable_instagram_fallback()):
+            raise
+        logger.warning("Instagram session setup was rate-limited for %s; retrying without it", url)
+        return run()
+
+
 REDDIT_POST_RE = re.compile(
     r'^https?://(?:www\.|old\.|new\.|m\.|np\.)?reddit\.com/'
     r'(?P<path>(?:r/[^/?#]+/)?comments/[A-Za-z0-9]+)(?:/[^?#]*)?/?(?:[?#].*)?$',
@@ -274,8 +314,8 @@ def download(url):
     direct_url, reddit_title = resolve_reddit(url)
     source = direct_url or url
 
-    with _opts(format=None, merge_output_format=None) as metadata_opts, yt_dlp.YoutubeDL(metadata_opts) as ydl:
-        info_dict = ydl.extract_info(source, download=False)
+    with _opts(format=None, merge_output_format=None) as metadata_opts:
+        info_dict, _ = _extract_info(source, metadata_opts, download=False)
 
     if info_dict.get('_type') == 'playlist' and info_dict.get('entries'):
         info_dict = info_dict['entries'][0]
@@ -284,9 +324,9 @@ def download(url):
     if not format_spec:
         raise RuntimeError(f"no playable video format found: {url}")
 
-    with _opts(format=format_spec, outtmpl=f"{uuid4().hex}_{OUTTMPL}") as opts, yt_dlp.YoutubeDL(opts) as ydl:
-        info_dict = ydl.extract_info(source, download=True)
-        downloaded_file = Path(ydl.prepare_filename(info_dict))
+    with _opts(format=format_spec, outtmpl=f"{uuid4().hex}_{OUTTMPL}") as opts:
+        info_dict, filename = _extract_info(source, opts, download=True)
+        downloaded_file = Path(filename)
 
     if not downloaded_file.is_file() or downloaded_file.stat().st_size == 0:
         downloaded_file.unlink(missing_ok=True)
@@ -306,8 +346,8 @@ def format_size(b: int) -> str:
 def get_video_formats(url):
     direct_url, reddit_title = resolve_reddit(url)
 
-    with _opts(format=None, merge_output_format=None) as l_ydl_opts, yt_dlp.YoutubeDL(l_ydl_opts) as ydl:
-        meta = ydl.extract_info(direct_url or url, download=False)
+    with _opts(format=None, merge_output_format=None) as l_ydl_opts:
+        meta, _ = _extract_info(direct_url or url, l_ydl_opts, download=False)
 
     formats = meta.get('formats', [])
     video_formats = {}
@@ -366,9 +406,8 @@ def download_with_format(url, outtmpl, format):
     if not format.startswith('bestaudio'):
         overrides['merge_output_format'] = 'mp4'
 
-    with _opts(**overrides) as l_ydl_opts, yt_dlp.YoutubeDL(l_ydl_opts) as ydl:
-        info_dict = ydl.extract_info(direct_url or url, download=True)
-        downloaded_file = ydl.prepare_filename(info_dict)
+    with _opts(**overrides) as l_ydl_opts:
+        info_dict, downloaded_file = _extract_info(direct_url or url, l_ydl_opts, download=True)
 
     if format.startswith('bestaudio'):
         downloaded_file = f"{downloaded_file.rsplit('.', 1)[0]}.m4a"
@@ -381,8 +420,7 @@ def probe_url(url: str) -> dict:
     direct_url, _ = resolve_reddit(url)
     with _opts(format=None, merge_output_format=None) as opts:
         opts['skip_download'] = True
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(direct_url or url, download=False)
+        info, _ = _extract_info(direct_url or url, opts, download=False)
     if info.get('_type') == 'playlist' and info.get('entries'):
         info = info['entries'][0]
     return {'title': info.get('title'), 'extractor': info.get('extractor_key'),

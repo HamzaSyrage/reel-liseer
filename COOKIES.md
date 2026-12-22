@@ -48,7 +48,9 @@ Render's free filesystem is wiped on every deploy/restart/spin-down. Pick one:
 
 ## 5. Maintenance
 Cookies expire or get invalidated; when downloads start failing again with "login required"/"empty media
-response", export fresh ones and re-upload. YouTube also needs a JS runtime: the `deno` package bundled by
+response", export fresh ones and re-upload. If Instagram logs show `HTTP Error 429: Too Many Requests` during
+`Setting up session`, it is rate-limiting anonymous requests from the server IP; the bot retries public posts
+without that session request, and fresh Instagram cookies are needed if the retry still fails. YouTube also needs a JS runtime: the `deno` package bundled by
 yt-dlp's `[deno]` extra provides it, and on small instances a lighter `qjs` (QuickJS) or `node` on `PATH`
 is preferred automatically when present (`JS_RUNTIME` forces a choice; the admin page shows which runtime
 was selected). Make sure `COOKIE_DOMAINS` includes every site you upload cookies for (e.g. `reddit.com`) —

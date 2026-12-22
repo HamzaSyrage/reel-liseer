@@ -25,7 +25,7 @@ SOCIAL_SITE_PATTERNS = [
     r"youtu\.be/",
     # Facebook / Instagram / TikTok / X
     r"(?:m\.|web\.)?facebook\.com/(?:watch/?\?|reel/|reels/|share/v/|share/r/|[\w.-]+/videos/)",
-    r"instagram\.com/(?:[\w.]+/)?(?:p|reel|reels|tv|stories)/",
+    r"instagram\.com/(?:[\w.]+/)?(?:p|reel|reels|tv|stories|share)/",
     r"tiktok\.com/(?:@[\w.-]+/(?:video/)?|t/)",
     r"(?:vm|vt)\.tiktok\.com/",
     r"(?:mobile\.)?(?:twitter|x)\.com/[\w.-]+/status(?:es)?/",
