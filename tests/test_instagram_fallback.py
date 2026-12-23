@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from yt_dlp.extractor.instagram import InstagramIE
 from yt_dlp.utils import DownloadError
@@ -86,3 +88,61 @@ def test_extract_info_does_not_retry_unrelated_instagram_error(monkeypatch):
         downloader._extract_info("https://www.instagram.com/p/DgpiUjTAtfo/", {}, download=False)
 
     assert len(calls) == 1
+
+
+SHARE_URL = "https://www.instagram.com/share/F2UByKpYG"
+REEL_URL = "https://www.instagram.com/reel/Dgf2cCqxnSI/?utm_source=ig_web_copy_link"
+
+
+def _fake_redirect(monkeypatch, status, location):
+    requested = []
+
+    def get(url, **kwargs):
+        requested.append((url, kwargs))
+        return SimpleNamespace(status_code=status, headers={"Location": location} if location else {})
+
+    monkeypatch.setattr(downloader.browser_requests, "get", get)
+    return requested
+
+
+@pytest.mark.parametrize("entry_point", [
+    downloader.download,
+    downloader.get_video_formats,
+    downloader.probe_url,
+    lambda url: downloader.download_with_format(url, "out", "best"),
+])
+def test_share_link_reaches_ytdlp_as_the_real_post(monkeypatch, entry_point):
+    requested = _fake_redirect(monkeypatch, 302, REEL_URL)
+    seen = []
+
+    def extract(url, opts, *, download):
+        seen.append(url)
+        raise DownloadError("stop here")
+
+    monkeypatch.setattr(downloader, "_extract_info", extract)
+
+    with pytest.raises(DownloadError, match="stop here"):
+        entry_point(SHARE_URL)
+
+    assert seen == [REEL_URL]
+    assert requested[0][1]["impersonate"] == "chrome"
+    assert requested[0][1]["allow_redirects"] is False
+
+
+@pytest.mark.parametrize(("status", "location"), [
+    (302, "https://www.instagram.com/accounts/login/?next=%2Fshare%2FF2UByKpYG"),
+    (302, "https://example.com/reel/Dgf2cCqxnSI/"),
+    (429, None),
+])
+def test_unresolved_share_link_raises_clear_error(monkeypatch, status, location):
+    _fake_redirect(monkeypatch, status, location)
+
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        downloader.resolve_instagram_share(SHARE_URL)
+
+
+def test_regular_links_are_not_requested(monkeypatch):
+    requested = _fake_redirect(monkeypatch, 302, REEL_URL)
+
+    assert downloader.resolve_instagram_share(REEL_URL) == REEL_URL
+    assert requested == []

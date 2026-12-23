@@ -7,10 +7,12 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urljoin
 from uuid import uuid4
 
 import imageio_ffmpeg
 import yt_dlp
+from curl_cffi import requests as browser_requests
 
 from reel_liseer import config
 from reel_liseer.services import cookies
@@ -130,6 +132,11 @@ BROWSER_UA = (
 
 _INSTAGRAM_FALLBACK_LSD = '0'
 _INSTAGRAM_URL_RE = re.compile(r'^https?://(?:[^/?#]+\.)?instagram\.com(?:[/?#]|$)', re.IGNORECASE)
+_INSTAGRAM_SHARE_RE = re.compile(r'^https?://(?:[^/?#]+\.)?instagram\.com/share/[^?#]+', re.IGNORECASE)
+_INSTAGRAM_POST_RE = re.compile(
+    r'^https?://(?:www\.)?instagram\.com/(?:[^/?#]+/)?(?:p|tv|reels?|stories)/[^/?#]+',
+    re.IGNORECASE,
+)
 _RATE_LIMIT_RE = re.compile(r'(?<!\d)429(?!\d)|too many requests', re.IGNORECASE)
 
 
@@ -139,6 +146,16 @@ def _is_instagram_url(url: str) -> bool:
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
     return bool(_RATE_LIMIT_RE.search(str(exc)))
+
+
+def resolve_instagram_share(url: str) -> str:
+    if not _INSTAGRAM_SHARE_RE.match(url or ''):
+        return url
+    response = browser_requests.get(url, impersonate='chrome', allow_redirects=False, timeout=15)
+    target = urljoin(url, response.headers.get('Location') or '')
+    if _INSTAGRAM_SHARE_RE.match(target) or not _INSTAGRAM_POST_RE.match(target):
+        raise RuntimeError(f"Instagram did not open this share link (HTTP {response.status_code}): {url}")
+    return target
 
 
 def _enable_instagram_fallback() -> bool:
@@ -311,6 +328,7 @@ def resolve_reddit(url: str) -> tuple[str | None, str | None]:
 
 
 def download(url):
+    url = resolve_instagram_share(url)
     direct_url, reddit_title = resolve_reddit(url)
     source = direct_url or url
 
@@ -344,6 +362,7 @@ def format_size(b: int) -> str:
 
 
 def get_video_formats(url):
+    url = resolve_instagram_share(url)
     direct_url, reddit_title = resolve_reddit(url)
 
     with _opts(format=None, merge_output_format=None) as l_ydl_opts:
@@ -400,6 +419,7 @@ def get_video_formats(url):
 
 
 def download_with_format(url, outtmpl, format):
+    url = resolve_instagram_share(url)
     direct_url, reddit_title = resolve_reddit(url)
 
     overrides = {'outtmpl': f"{outtmpl}.%(ext)s", 'format': format}
@@ -417,6 +437,7 @@ def download_with_format(url, outtmpl, format):
 
 
 def probe_url(url: str) -> dict:
+    url = resolve_instagram_share(url)
     direct_url, _ = resolve_reddit(url)
     with _opts(format=None, merge_output_format=None) as opts:
         opts['skip_download'] = True
